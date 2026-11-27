@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Focus**: pin sessions with ☆ on a row (or the Focus sessions menu). The window filter is now
+  `★ Focus | All | Unread`; the Focus view shows only pinned sessions plus the current tab, and the menu bar
+  badge, ⌃⌥J and notifications count only those. Pins persist; a Ghostty tab's pin ends when it closes.
+- Accessibility is requested at launch when "Minimize other windows on click" is on (a stale permission
+  entry from an older signature no longer fails silently).
 - Header warns `⚠ 2 Ghostty apps` when more than one Ghostty instance runs (e.g. after `open -n`):
   AppleScript reaches only one of them, so the other instance's tabs are missing from the list.
 - One window that closes or reorders mid-read no longer fails the whole tab list ("Can't get item 3 of

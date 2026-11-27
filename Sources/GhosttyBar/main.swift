@@ -79,8 +79,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         window = TabWindowController(model: model, settings: settings) { [weak self] t in self?.focus(t) }
-        window.onChange = { [weak self] in self?.rebuildMenu() }
+        window.onChange = { [weak self] in self?.rebuildMenu(); self?.updateTitle() }
         window.menuBuilder = { [weak self] in self?.contextMenu() ?? NSMenu() }
+        if settings.minimizeOthers { requestAccessibility() }
 
         if !isDemo {
             let n = Notifier()
@@ -179,15 +180,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             window.fitHeight()
         }
         if let notifier, settings.notify {
-            for t in r.newlyUnread { notifier.post(t, bell: model.unread[t.id]?.bell == true) }
+            // Focus view: banners only for the focus sessions.
+            for t in r.newlyUnread where model.inScope(t) { notifier.post(t, bell: model.unread[t.id]?.bell == true) }
         }
         for id in unreadBefore.subtracting(model.unread.keys) { notifier?.clear(id) }
         updateTitle()
     }
 
     func updateTitle() {
-        let n = model.unreadCount
-        let title = n > 0 ? "● \(n)" : "≡"
+        let n = model.alertCount
+        let title = n > 0 ? "● \(n)" : (model.mode == .focus ? "★" : "≡")
         if statusItem.button?.title != title { statusItem.button?.title = title }
     }
 
@@ -220,14 +222,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let hotKeyActive = hotKey != nil || (isDemo && settings.hotKey)
             let next = ClosureItem("Next unread tab", key: hotKeyActive ? "j" : "") { [weak self] in self?.nextUnread() }
             next.keyEquivalentModifierMask = [.control, .option]  // shows ⌃⌥J (global hotkey)
-            next.isEnabled = model.unreadCount > 0
+            next.isEnabled = model.nextUnread != nil
             menu.addItem(next)
             let all = ClosureItem("Mark all as read") { [weak self] in self?.markAllRead() }
             all.isEnabled = model.unreadCount > 0
             menu.addItem(all)
             menu.addItem(.separator())
 
-            if model.allReadEmptyState { menu.addItem(disabledItem("All read ✓")) }
+            if let empty = model.emptyStateText { menu.addItem(disabledItem(empty)) }
             let groups = model.groups
             let now = Date()
             for (gi, g) in groups.enumerated() {
@@ -304,6 +306,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func addSettingsItems(to menu: NSMenu) {
+        menu.addItem(ClosureItem("Focus view", checked: model.mode == .focus) { [weak self] in
+            guard let self else { return }
+            self.window.setMode(self.model.mode == .focus ? .all : .focus)
+        })
+        menu.addItem(focusSessionsItem())
         menu.addItem(ClosureItem("Show unread only", checked: model.unreadOnly) { [weak self] in
             guard let self else { return }
             self.window.setUnreadOnly(!self.model.unreadOnly)
@@ -315,11 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(ClosureItem("Minimize other windows on click", checked: settings.minimizeOthers) { [weak self] in
             guard let self else { return }
             self.settings.minimizeOthers.toggle()
-            // AX writes need Accessibility; ask once when the user turns it on.
-            if self.settings.minimizeOthers && !AXIsProcessTrusted() {
-                let key = "AXTrustedCheckOptionPrompt"  // kAXTrustedCheckOptionPrompt (a non-Sendable global)
-                _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
-            }
+            if self.settings.minimizeOthers { requestAccessibility() }
             self.menuDirty = true
         })
         menu.addItem(ClosureItem("Always on top", checked: settings.onTop) { [weak self] in
@@ -365,6 +368,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let failed = settings.hotKey && hotKey == nil && !isDemo
         menu.addItem(ClosureItem(failed ? "Global hotkey ⌃⌥J (unavailable)" : "Global hotkey ⌃⌥J",
                                  checked: settings.hotKey && !failed) { [weak self] in self?.toggleHotKey() })
+    }
+
+    /// "Focus sessions ▸": every tab and remote item with a checkmark when pinned; click pins / unpins.
+    private func focusSessionsItem() -> NSMenuItem {
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+        var lastGroup: String?
+        for t in model.tabs {
+            let g = t.source ?? "Ghostty"
+            if g != lastGroup {
+                if lastGroup != nil { sub.addItem(.separator()) }
+                sub.addItem(disabledItem(g))
+                lastGroup = g
+            }
+            sub.addItem(ClosureItem(t.title, checked: model.isFocus(t.id)) { [weak self] in self?.window.toggleFocus(t) })
+        }
+        if !model.focusIDs.isEmpty {
+            sub.addItem(.separator())
+            sub.addItem(ClosureItem("Clear Focus") { [weak self] in
+                guard let self else { return }
+                self.model.clearFocus()
+                self.window.fitHeight()
+                self.rebuildMenu()
+                self.updateTitle()
+            })
+        }
+        let n = model.focusIDs.count
+        let item = NSMenuItem(title: n > 0 ? "Focus sessions (\(n))" : "Focus sessions", action: nil, keyEquivalent: "")
+        item.submenu = sub
+        return item
     }
 
     /// Checked = registered as login item. "Requires approval" = the user must allow it in System Settings.
@@ -494,3 +527,13 @@ let app = NSApplication.shared
 let delegate = MainActor.assumeIsolated { AppDelegate() }
 app.delegate = delegate
 app.run()
+
+/// "Minimize other windows on click" writes through the Accessibility API. Without the permission
+/// macOS shows its prompt (adds GhosttyBar to the list in System Settings). A stale entry from an
+/// older signature also counts as "not trusted" even when its switch is on.
+@MainActor func requestAccessibility() {
+    if AXIsProcessTrusted() { log("accessibility: trusted"); return }
+    log("accessibility: not trusted, asking")
+    let key = "AXTrustedCheckOptionPrompt"  // kAXTrustedCheckOptionPrompt (a non-Sendable global)
+    _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+}

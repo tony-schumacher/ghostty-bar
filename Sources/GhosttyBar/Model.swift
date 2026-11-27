@@ -2,6 +2,10 @@
 import AppKit
 import Combine
 
+/// Which rows the list shows. Focus: only the sessions you pinned (plus the tab you are in), and only
+/// they count for the badge, the hotkey and banners. All: everything. Unread: everything unread.
+enum ViewMode: String { case focus, all, unread }
+
 /// What a row shows. Precedence: unread > busy > read > plain.
 enum Status { case unread, busy, read, plain }
 
@@ -38,7 +42,10 @@ final class TabModel: ObservableObject {
     @Published private(set) var instances = 1
     @Published private(set) var external: [ExternalGroup] = []
     @Published var opacity: Double = 1.0
-    @Published var unreadOnly = false
+    @Published private(set) var mode: ViewMode = .all
+    /// Pinned sessions (Ghostty tab ids and namespaced external ids).
+    @Published private(set) var focusIDs: Set<String> = []
+    var unreadOnly: Bool { mode == .unread }
     @Published var groupByWindow = true
 
     private let settings: AppSettings
@@ -61,7 +68,8 @@ final class TabModel: ObservableObject {
         self.settings = settings
         unread = settings.unread
         busySince = settings.busySince
-        unreadOnly = settings.unreadOnly
+        mode = settings.viewMode
+        focusIDs = Set(settings.focus)
         groupByWindow = settings.groupByWindow
         // External items keep their last state across restarts, so a change while GhosttyBar was not
         // running still counts as an edge, and an item you already read stays read.
@@ -98,7 +106,15 @@ final class TabModel: ObservableObject {
         let visibleId = front ? fresh.first(where: { $0.inFrontWindow && $0.selected })?.id : nil
         if visibleId != visibleTab { visibleTab = visibleId; visibleSince = now }
         let r = ingest(fresh, owns: { !isExternalID($0) }, front: front, now: now)
-        let changed = fresh != ghosttyTabs || r.marksChanged || isRunning != running || instancesChanged
+        var focusChanged = false
+        if isRunning && n <= 1 {
+            // Ghostty tab ids live as long as the tab: drop pins of closed tabs (external pins stay,
+            // a source can be offline or a topic idle for a while).
+            let ids = Set(fresh.map(\.id))
+            let stale = focusIDs.filter { !isExternalID($0) && !ids.contains($0) }
+            if !stale.isEmpty { focusIDs.subtract(stale); settings.focus = Array(focusIDs); focusChanged = true }
+        }
+        let changed = fresh != ghosttyTabs || r.marksChanged || isRunning != running || instancesChanged || focusChanged
         ghosttyTabs = fresh
         running = isRunning
         if changed { publishTabs() }
@@ -260,10 +276,28 @@ final class TabModel: ObservableObject {
         persist()
     }
 
-    func setUnreadOnly(_ on: Bool) {
-        unreadOnly = on
-        settings.unreadOnly = on
+    func setUnreadOnly(_ on: Bool) { setMode(on ? .unread : .all) }
+
+    func setMode(_ m: ViewMode) {
+        mode = m
+        settings.viewMode = m
     }
+
+    func isFocus(_ id: String) -> Bool { focusIDs.contains(id) }
+
+    func toggleFocus(_ id: String) {
+        if focusIDs.contains(id) { focusIDs.remove(id) } else { focusIDs.insert(id) }
+        settings.focus = Array(focusIDs)
+    }
+
+    func clearFocus() {
+        focusIDs = []
+        settings.focus = []
+    }
+
+    /// Counts in the current view: in Focus only pinned sessions and the tab you are in.
+    func inScope(_ t: Tab) -> Bool { mode != .focus || focusIDs.contains(t.id) || t.focused }
+    var scopedTabs: [Tab] { mode == .focus ? tabs.filter(inScope) : tabs }
 
     func setGroupByWindow(_ on: Bool) {
         groupByWindow = on
@@ -320,21 +354,38 @@ final class TabModel: ObservableObject {
         return "\(h / 24) d"
     }
 
-    var busyCount: Int { tabs.filter { $0.state == .busy }.count }
+    var busyCount: Int { scopedTabs.filter { $0.state == .busy }.count }
     var unreadCount: Int { unread.count }
+    /// Unread among the pinned sessions (shown on the Focus segment).
+    var focusUnreadCount: Int { tabs.filter { (focusIDs.contains($0.id) || $0.focused) && unread[$0.id] != nil }.count }
+    /// What the menu bar badge and the hotkey care about: in Focus only the focus sessions.
+    var alertCount: Int { mode == .focus ? focusUnreadCount : unreadCount }
 
     /// Something to list: tabs, external items, or at least an offline source to report.
     var hasContent: Bool { !tabs.isEmpty || external.contains { $0.error != nil } }
 
-    /// Tabs shown in the list (all, or only unread when the filter is on).
-    var visibleTabs: [Tab] { unreadOnly ? tabs.filter { unread[$0.id] != nil } : tabs }
+    /// Tabs shown in the list for the current view.
+    var visibleTabs: [Tab] {
+        switch mode {
+        case .all: tabs
+        case .unread: tabs.filter { unread[$0.id] != nil }
+        case .focus: scopedTabs
+        }
+    }
 
-    /// Filter on, tabs exist, nothing unread.
-    var allReadEmptyState: Bool { unreadOnly && hasContent && visibleTabs.isEmpty }
+    /// Placeholder row when the view is empty although there are tabs.
+    var emptyStateText: String? {
+        guard hasContent, visibleTabs.isEmpty else { return nil }
+        switch mode {
+        case .all: return nil
+        case .unread: return "All read ✓"
+        case .focus: return "Nothing in Focus · pin sessions with ☆ in All"
+        }
+    }
 
-    /// Oldest unread first (FIFO), ties in list order.
+    /// Oldest unread first (FIFO), ties in list order. In Focus only among the focus sessions.
     var nextUnread: Tab? {
-        tabs.enumerated()
+        scopedTabs.enumerated()
             .filter { unread[$0.element.id] != nil }
             .min { a, b in
                 let (sa, sb) = (unread[a.element.id]!.since, unread[b.element.id]!.since)
@@ -352,20 +403,26 @@ final class TabModel: ObservableObject {
         return instances > 1 ? "\(base) · ⚠ \(instances) Ghostty apps" : base
     }
 
+    /// "Focus 3 of 14" while the Focus view is on.
+    private var focusLabel: String { "Focus \(scopedTabs.count) of \(tabs.count)" }
+
     var summary: String {
         if tabs.isEmpty { return emptyText }
+        if mode == .focus { return "\(focusLabel) · \(busyCount) working · \(alertCount) unread" }
         return "\(countLabel) · \(busyCount) working · \(unreadCount) unread"
     }
 
     /// Header line in the window: the unread count lives in the filter pill next to it.
     var windowSummary: String {
         if tabs.isEmpty { return emptyText }
+        if mode == .focus { return busyCount > 0 ? "\(focusLabel) · \(busyCount) working" : focusLabel }
         return "\(countLabel) · \(busyCount) working"
     }
 
     /// Narrow-window variant of `windowSummary`: "11 tabs · 3 ◐".
     var windowSummaryShort: String {
         if tabs.isEmpty { return windowSummary }
+        if mode == .focus { return "\(scopedTabs.count)/\(tabs.count)" + (busyCount > 0 ? " · \(busyCount) ◐" : "") }
         return busyCount > 0 ? "\(countLabel) · \(busyCount) ◐" : countLabel
     }
 
@@ -396,7 +453,7 @@ final class TabModel: ObservableObject {
         }
         for g in external {
             let ts = g.items.filter { shownIDs.contains($0.id) }
-            if ts.isEmpty && (unreadOnly || g.error == nil) { continue }
+            if ts.isEmpty && (mode != .all || g.error == nil) { continue }
             out.append(TabGroup(id: externalGroupID(g.name), title: g.name, note: g.error, tabs: ts,
                                 dim: g.error != nil))
         }
@@ -467,9 +524,18 @@ final class AppSettings {
         get { (d.string(forKey: "frame")).map(NSRectFromString).flatMap { $0.width > 0 ? $0 : nil } }
         set { d.set(newValue.map(NSStringFromRect), forKey: "frame") }
     }
-    var unreadOnly: Bool {
-        get { d.bool(forKey: "unreadOnly") }
-        set { d.set(newValue, forKey: "unreadOnly") }
+    /// List view (focus / all / unread). Falls back to the older "unreadOnly" switch.
+    var viewMode: ViewMode {
+        get {
+            if let s = d.string(forKey: "viewMode"), let m = ViewMode(rawValue: s) { return m }
+            return d.bool(forKey: "unreadOnly") ? .unread : .all
+        }
+        set { d.set(newValue.rawValue, forKey: "viewMode") }
+    }
+    /// Pinned focus sessions (tab ids / namespaced external ids).
+    var focus: [String] {
+        get { d.stringArray(forKey: "focus") ?? [] }
+        set { d.set(newValue.sorted(), forKey: "focus") }
     }
     /// "Window N" headers for the Ghostty tabs. Default on; off = one flat list.
     var groupByWindow: Bool {

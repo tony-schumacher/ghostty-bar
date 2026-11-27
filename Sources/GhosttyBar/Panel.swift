@@ -17,7 +17,7 @@ enum Layout {
 
     @MainActor static func contentHeight(_ m: TabModel) -> CGFloat {
         if !m.hasContent { return 4 }
-        if m.allReadEmptyState { return rowH + pad }
+        if m.emptyStateText != nil { return rowH + pad }
         var h: CGFloat = 0
         for (i, g) in m.groups.enumerated() {
             h += CGFloat(g.tabs.count) * rowH
@@ -37,8 +37,12 @@ struct TabRow: View {
     let detail: String?
     let lowOpacity: Bool
     var dim = false       // offline external source: last known state
+    var inFocus = false   // pinned to the Focus view
+    var focusView = false // the list is the Focus view (stars only on hover there)
+    var onToggleFocus: () -> Void = {}
     let onClick: () -> Void
     @State private var hover = false
+    @State private var starHover = false
 
     private var unread: Bool { status == .unread }
 
@@ -100,6 +104,19 @@ struct TabRow: View {
             if tab.focused {
                 Text("‹").font(.system(size: 13)).foregroundStyle(.white.opacity(0.55))
             }
+            if hover || (inFocus && !focusView) {
+                Button(action: onToggleFocus) {
+                    Text(inFocus ? "★" : "☆")
+                        .font(.system(size: 12))
+                        .foregroundStyle(inFocus ? Color.yellow.opacity(starHover ? 1 : 0.7)
+                                                 : .white.opacity(starHover ? 0.9 : 0.45))
+                        .frame(width: 16, height: Layout.rowH)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { starHover = $0 }
+                .help(inFocus ? "Remove from Focus" : "Add to Focus")
+            }
         }
     }
 
@@ -121,30 +138,39 @@ struct TabRow: View {
     }
 }
 
-/// Inline two-segment filter "All | Unread N", bound to the persisted unreadOnly setting.
+/// Inline three-segment filter "★ Focus | All | Unread N", bound to the persisted view mode.
+/// While Focus is on, the Unread segment shows no count: what happens outside Focus stays quiet.
 struct FilterPill: View {
-    let unreadOnly: Bool
+    let mode: ViewMode
     let unreadCount: Int
-    var compact = false   // narrow window: "All | ● 2"
+    let focusUnread: Int
+    var compact = false   // narrow window: "★ | All | ● 2"
     let lowOpacity: Bool
-    let onSelect: (Bool) -> Void
+    let onSelect: (ViewMode) -> Void
 
     var body: some View {
         HStack(spacing: 0) {
-            segment("All", active: !unreadOnly, accent: false) { onSelect(false) }
-            segment(unreadLabel, active: unreadOnly,
-                    accent: unreadCount > 0) { onSelect(true) }
+            segment(focusLabel, active: mode == .focus, accent: focusUnread > 0) { onSelect(.focus) }
+            segment("All", active: mode == .all, accent: false) { onSelect(.all) }
+            segment(unreadLabel, active: mode == .unread,
+                    accent: unreadCount > 0 && mode != .focus) { onSelect(.unread) }
         }
         .padding(2)
         .background(Capsule().fill(Color.black.opacity(lowOpacity ? 0.45 : 0.25)))
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
         .fixedSize()
-        .help("Show unread only")
+        .help("Focus: only your pinned sessions · All · Unread")
+    }
+
+    private var focusLabel: String {
+        let n = focusUnread > 0 ? " ● \(focusUnread)" : ""
+        return (compact ? "★" : "★ Focus") + n
     }
 
     private var unreadLabel: String {
-        if compact { return unreadCount > 0 ? "● \(unreadCount)" : "●" }
-        return unreadCount > 0 ? "Unread \(unreadCount)" : "Unread"
+        let n = mode == .focus ? 0 : unreadCount
+        if compact { return n > 0 ? "● \(n)" : "●" }
+        return n > 0 ? "Unread \(n)" : "Unread"
     }
 
     private func segment(_ label: String, active: Bool, accent: Bool, action: @escaping () -> Void) -> some View {
@@ -171,7 +197,8 @@ struct FilterPill: View {
 struct TabListView: View {
     @ObservedObject var model: TabModel
     let onClick: (Tab) -> Void
-    var onFilter: (Bool) -> Void = { _ in }
+    var onFilter: (ViewMode) -> Void = { _ in }
+    var onToggleFocus: (Tab) -> Void = { _ in }
 
     private func header(_ summary: String, compactPill: Bool, low: Bool) -> some View {
         HStack(spacing: 6) {
@@ -183,7 +210,7 @@ struct TabListView: View {
                 .shadow(color: .black.opacity(low ? 0.9 : 0), radius: 2, y: 1)
             Spacer(minLength: 4)
             if model.hasContent {
-                FilterPill(unreadOnly: model.unreadOnly, unreadCount: model.unreadCount,
+                FilterPill(mode: model.mode, unreadCount: model.unreadCount, focusUnread: model.focusUnreadCount,
                            compact: compactPill, lowOpacity: low, onSelect: onFilter)
                     .layoutPriority(1)
             }
@@ -209,8 +236,8 @@ struct TabListView: View {
             TimelineView(.periodic(from: .now, by: 30)) { ctx in
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 0) {
-                        if model.allReadEmptyState {
-                            Text("All read ✓")
+                        if let empty = model.emptyStateText {
+                            Text(empty)
                                 .font(.system(size: 13))
                                 .foregroundStyle(.white.opacity(0.6))
                                 .shadow(color: .black.opacity(low ? 0.9 : 0), radius: 2, y: 1)
@@ -241,7 +268,8 @@ struct TabListView: View {
                             ForEach(g.tabs, id: \.id) { t in
                                 TabRow(tab: t, status: model.status(t), glyph: model.glyph(t),
                                        detail: model.detail(t, now: ctx.date), lowOpacity: low,
-                                       dim: g.dim) { onClick(t) }
+                                       dim: g.dim, inFocus: model.isFocus(t.id), focusView: model.mode == .focus,
+                                       onToggleFocus: { onToggleFocus(t) }) { onClick(t) }
                             }
                         }
                     }
@@ -329,7 +357,9 @@ final class TabWindowController: NSObject, NSWindowDelegate {
                          backing: .buffered, defer: false)
         host = HostingView(rootView: TabListView(model: model, onClick: onClick))
         super.init()
-        host.rootView = TabListView(model: model, onClick: onClick) { [weak self] on in self?.setUnreadOnly(on) }
+        host.rootView = TabListView(model: model, onClick: onClick,
+                                    onFilter: { [weak self] m in self?.setMode(m) },
+                                    onToggleFocus: { [weak self] t in self?.toggleFocus(t) })
 
         panel.title = "GhosttyBar"
         panel.titlebarAppearsTransparent = true
@@ -397,9 +427,19 @@ final class TabWindowController: NSObject, NSWindowDelegate {
     }
 
     /// Shared by the inline pill, the dropdown and the right-click menu (one persisted setting).
-    func setUnreadOnly(_ on: Bool) {
-        guard on != model.unreadOnly else { return }
-        model.setUnreadOnly(on)
+    func setUnreadOnly(_ on: Bool) { setMode(on ? .unread : .all) }
+
+    func setMode(_ m: ViewMode) {
+        guard m != model.mode else { return }
+        model.setMode(m)
+        fitHeight()
+        onChange?()
+    }
+
+    /// Star on a row, or the Focus sessions submenu.
+    func toggleFocus(_ t: Tab) {
+        model.toggleFocus(t.id)
+        log("\(model.isFocus(t.id) ? "focus +" : "focus -") \(t.title)")
         fitHeight()
         onChange?()
     }

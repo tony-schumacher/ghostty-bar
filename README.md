@@ -21,7 +21,9 @@ Use it from the menu bar, from a small floating window, or with a global hotkey.
 - **Unread** tracking: a tab that finishes or rings the bell while you are not looking at it stays
   marked until you look at it. Marks survive a restart of GhosttyBar.
 - Menu bar title shows `≡`, or `● 3` when three tabs are unread.
-- Optional floating window with an `All | Unread` filter, adjustable transparency and blur.
+- Optional floating window with a `★ Focus | All | Unread` filter, adjustable transparency and blur.
+- **Focus**: pin the few sessions you are working on with ☆. The Focus view lists only those (plus the
+  tab you are in), and only they count for the menu bar badge, the hotkey and notifications.
 - Click a tab (in the menu or the window) to jump to it.
 - Global hotkey ⌃⌥J jumps to the oldest unread tab, from any app.
 - Optional macOS notification when a tab finishes. Off by default.
@@ -128,9 +130,25 @@ clears all marks.
 
 If you are looking at a tab when it finishes, it does not become unread.
 
+### Focus
+
+Hover a row and click ☆ to pin it to Focus (★); click ★ to unpin. The same list is in the menu under
+**Focus sessions**, with **Clear Focus**. Ghostty tabs and items of external sources can both be pinned.
+
+With **★ Focus** selected in the window (or **Focus view** in the menu):
+
+- the list shows the pinned sessions plus the tab you are in, so a freshly opened tab is never hidden;
+- the menu bar shows `★`, or `● 2` when two focus sessions are unread;
+- ⌃⌥J and notifications only consider focus sessions;
+- the Unread segment shows no count, so what happens outside Focus stays quiet. Switch to **All** or
+  **Unread** to see everything.
+
+A pin on a Ghostty tab ends when the tab closes. Pins on external items stay while their source is
+offline.
+
 ### Hotkey
 
-⌃⌥J jumps to the next unread tab, oldest first. It works from any app and needs no Accessibility
+⌃⌥J jumps to the next unread tab, oldest first (in the Focus view: the next unread focus session). It works from any app and needs no Accessibility
 permission. If it clashes with another app, turn off **Global hotkey ⌃⌥J** in the menu. If another app
 already owns the combination, the item reads "(unavailable)". Click it to try again: if ⌃⌥J is still
 taken, the setting turns off. Turn it back on once the other app lets go.
@@ -143,7 +161,9 @@ behavior settings plus **Hide window**.
 | Setting | What it does |
 | --- | --- |
 | Show / Hide window | Floating tab window. Drag it anywhere; drag its edge to change the width. The height follows the number of tabs. |
-| Show unread only | Same as the All / Unread filter in the window. |
+| Focus view | Same as ★ Focus in the window: only pinned sessions, and only they alert. |
+| Focus sessions | Pin or unpin any tab or external item; Clear Focus. |
+| Show unread only | Same as the Unread filter in the window. |
 | Group by window | Headers "Window 1", "Window 2" for the Ghostty tabs. Turn off for one flat list. |
 | Minimize other windows on click | Focus mode, default off. A click on a tab brings its window to the front and minimizes every other Ghostty window. Needs the Accessibility permission (macOS asks when you turn it on). |
 | Always on top | Keeps the window above other windows and on all Spaces. On by default. |
