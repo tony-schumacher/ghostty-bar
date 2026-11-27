@@ -143,6 +143,13 @@ With **★ Focus** selected in the window (or **Focus view** in the menu):
 - the Unread segment shows no count, so what happens outside Focus stays quiet. Switch to **All** or
   **Unread** to see everything.
 
+### Right-click on a row
+
+Right-click a row in the window for **Close Tab** (Ghostty closes it right away, without asking, also
+while Claude Code works in it; the item says "still working" then), **Add to / Remove from Focus**,
+**Go to Tab** and **Mark as Read**. The settings are in a **Settings** submenu there. Right-click outside
+the rows for the settings as before.
+
 A pin on a Ghostty tab ends when the tab closes. Pins on external items stay while their source is
 offline.
 

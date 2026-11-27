@@ -50,6 +50,9 @@ protocol TabSource: AnyObject {
     func fetchTabs(_ done: @escaping @MainActor @Sendable ([Tab]?) -> Void)
     /// Bring the tab to the front. `minimizeOthers`: then minimize every other terminal window.
     func focus(_ tab: Tab, minimizeOthers: Bool)
+    /// Close the tab (right-click → Close Tab). Ghostty closes it without asking, even while a process
+    /// runs in it. `done` runs on main afterwards.
+    func close(_ tab: Tab, done: @escaping @MainActor @Sendable () -> Void)
 }
 
 private let fieldSep = "\u{1f}"
@@ -244,6 +247,20 @@ final class GhosttyClient: TabSource {
         end timeout
         """) {
             if let pid { minimizeOtherWindows(pid: pid) }
+        }
+    }
+}
+
+extension GhosttyClient {
+    func close(_ tab: Tab, done: @escaping @MainActor @Sendable () -> Void) {
+        runner.run("""
+        with timeout of 3 seconds
+            tell application id "\(ghosttyBundleID)"
+                close tab (first tab of window id "\(asQuoted(tab.windowID))" whose id is "\(asQuoted(tab.id))")
+            end tell
+        end timeout
+        """) {
+            DispatchQueue.main.async { MainActor.assumeIsolated { done() } }
         }
     }
 }

@@ -80,7 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         window = TabWindowController(model: model, settings: settings) { [weak self] t in self?.focus(t) }
         window.onChange = { [weak self] in self?.rebuildMenu(); self?.updateTitle() }
-        window.menuBuilder = { [weak self] in self?.contextMenu() ?? NSMenu() }
+        window.menuBuilder = { [weak self] t in self?.contextMenu(for: t) ?? NSMenu() }
         if settings.minimizeOthers { requestAccessibility() }
 
         if !isDemo {
@@ -418,10 +418,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Right-click menu on the window: same settings + hide.
-    func contextMenu() -> NSMenu {
+    /// Right-click menu on the window. On a row: actions for that row (close, focus, jump) and the
+    /// settings in a submenu. Elsewhere: the settings + hide.
+    func contextMenu(for t: Tab? = nil) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        if let t {
+            if !t.isExternal {
+                let close = ClosureItem(t.state == .busy ? "Close Tab (still working)" : "Close Tab") { [weak self] in
+                    self?.closeTab(t)
+                }
+                menu.addItem(close)
+            }
+            menu.addItem(ClosureItem(model.isFocus(t.id) ? "Remove from Focus" : "Add to Focus") { [weak self] in
+                self?.window.toggleFocus(t)
+            })
+            menu.addItem(ClosureItem(t.isExternal ? "Open" : "Go to Tab") { [weak self] in self?.focus(t) })
+            if model.unread[t.id] != nil {
+                menu.addItem(ClosureItem("Mark as Read") { [weak self] in
+                    guard let self else { return }
+                    self.model.markRead(t.id)
+                    self.notifier?.clear(t.id)
+                    self.afterReadChange()
+                })
+            }
+            menu.addItem(.separator())
+            let sub = NSMenu()
+            sub.autoenablesItems = false
+            addSettingsItems(to: sub)
+            let settingsItem = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
+            settingsItem.submenu = sub
+            menu.addItem(settingsItem)
+            menu.addItem(ClosureItem("Hide window") { [weak self] in self?.window.setVisible(false) })
+            return menu
+        }
         addSettingsItems(to: menu)
         menu.addItem(.separator())
         menu.addItem(ClosureItem("Hide window") { [weak self] in self?.window.setVisible(false) })
@@ -442,6 +472,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notifier?.clear(t.id)
         afterReadChange()
         if isDemo && !t.isExternal { poll() }  // show the new selection right away
+    }
+
+    /// Right-click → Close Tab. Ghostty closes without a confirmation; the list refreshes right after.
+    func closeTab(_ t: Tab) {
+        log("close tab: \(t.title)")
+        notifier?.clear(t.id)
+        source.close(t) { [weak self] in self?.poll() }
     }
 
     func nextUnread() {

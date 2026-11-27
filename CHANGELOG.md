@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Right-click a row: Close Tab, Add to / Remove from Focus, Go to Tab, Mark as Read (settings move into a
+  submenu there). The row is found from the click position, not from hover state.
 - **Focus**: pin sessions with ☆ on a row (or the Focus sessions menu). The window filter is now
   `★ Focus | All | Unread`; the Focus view shows only pinned sessions plus the current tab, and the menu bar
   badge, ⌃⌥J and notifications count only those. Pins persist; a Ghostty tab's pin ends when it closes.

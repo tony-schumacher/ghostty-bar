@@ -199,6 +199,8 @@ struct TabListView: View {
     let onClick: (Tab) -> Void
     var onFilter: (ViewMode) -> Void = { _ in }
     var onToggleFocus: (Tab) -> Void = { _ in }
+    /// Row frames in window coordinates (top-left origin), for right-click hit testing.
+    var onRowFrames: ([String: CGRect]) -> Void = { _ in }
 
     private func header(_ summary: String, compactPill: Bool, low: Bool) -> some View {
         HStack(spacing: 6) {
@@ -270,6 +272,9 @@ struct TabListView: View {
                                        detail: model.detail(t, now: ctx.date), lowOpacity: low,
                                        dim: g.dim, inFocus: model.isFocus(t.id), focusView: model.mode == .focus,
                                        onToggleFocus: { onToggleFocus(t) }) { onClick(t) }
+                                    .background(GeometryReader { geo in
+                                        Color.clear.preference(key: RowFramesKey.self, value: [t.id: geo.frame(in: .global)])
+                                    })
                             }
                         }
                     }
@@ -282,6 +287,14 @@ struct TabListView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .ignoresSafeArea()
         .environment(\.colorScheme, .dark)
+        .onPreferenceChange(RowFramesKey.self) { f in MainActor.assumeIsolated { onRowFrames(f) } }
+    }
+}
+
+struct RowFramesKey: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { $1 }
     }
 }
 
@@ -289,8 +302,8 @@ struct TabListView: View {
 
 /// Hosting view: right-click anywhere opens the settings menu; first click works without activation.
 final class HostingView: NSHostingView<TabListView> {
-    var contextMenu: (() -> NSMenu)?
-    override func menu(for event: NSEvent) -> NSMenu? { contextMenu?() }
+    var contextMenu: ((NSEvent) -> NSMenu)?
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenu?(event) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
@@ -314,8 +327,8 @@ enum WindowBlur {
 
 /// Root container (rounded, clipped). Holds tint + content; the blur is the window's own background blur.
 final class RootView: NSView {
-    var contextMenu: (() -> NSMenu)?
-    override func menu(for event: NSEvent) -> NSMenu? { contextMenu?() }
+    var contextMenu: ((NSEvent) -> NSMenu)?
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenu?(event) }
 }
 
 final class TabPanel: NSPanel {
@@ -346,7 +359,18 @@ final class TabWindowController: NSObject, NSWindowDelegate {
     private let tint = NSView()
     private let host: HostingView
     var onChange: (() -> Void)?        // settings changed -> rebuild status menu
-    var menuBuilder: (() -> NSMenu)?   // right-click menu
+    var menuBuilder: ((Tab?) -> NSMenu)?   // right-click menu; the row under the mouse, if any
+    /// Where each row is (window coordinates, top-left origin), reported by SwiftUI on every layout.
+    private var rowFrames: [String: CGRect] = [:]
+
+    /// The row under a right-click, from the click position (not hover state, which can be stale).
+    func tab(at event: NSEvent) -> Tab? {
+        guard let content = panel.contentView else { return nil }
+        let p = event.locationInWindow
+        let pt = CGPoint(x: p.x, y: content.bounds.height - p.y)
+        guard let id = rowFrames.first(where: { $0.value.contains(pt) })?.key else { return nil }
+        return model.tabs.first { $0.id == id }
+    }
 
     init(model: TabModel, settings: AppSettings, onClick: @escaping (Tab) -> Void) {
         self.model = model
@@ -359,7 +383,8 @@ final class TabWindowController: NSObject, NSWindowDelegate {
         super.init()
         host.rootView = TabListView(model: model, onClick: onClick,
                                     onFilter: { [weak self] m in self?.setMode(m) },
-                                    onToggleFocus: { [weak self] t in self?.toggleFocus(t) })
+                                    onToggleFocus: { [weak self] t in self?.toggleFocus(t) },
+                                    onRowFrames: { [weak self] f in self?.rowFrames = f })
 
         panel.title = "GhosttyBar"
         panel.titlebarAppearsTransparent = true
@@ -390,7 +415,11 @@ final class TabWindowController: NSObject, NSWindowDelegate {
             v.autoresizingMask = [.width, .height]
             root.addSubview(v)
         }
-        let menu: () -> NSMenu = { [weak self] in self?.menuBuilder?() ?? NSMenu() }
+        let menu: (NSEvent) -> NSMenu = { [weak self] e in
+            let t = self?.tab(at: e)
+            log("right-click: \(t?.title ?? "no row")")
+            return self?.menuBuilder?(t) ?? NSMenu()
+        }
         root.contextMenu = menu
         host.contextMenu = menu
         panel.contentView = root

@@ -62,6 +62,11 @@ final class DemoSource: TabSource {
         done(tabs)
     }
 
+    func close(_ tab: Tab, done: @escaping @MainActor @Sendable () -> Void) {
+        tabs.removeAll { $0.id == tab.id }
+        done()
+    }
+
     /// Selects the tab in its window and brings that window to the front.
     func focus(_ tab: Tab, minimizeOthers: Bool) {
         tabs = tabs.map { t in
