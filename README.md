@@ -328,7 +328,11 @@ If a tab's title has no glyph (you renamed the tab), GhosttyBar falls back to th
 the Claude Code session file of the tab's process (`~/.claude/sessions/<pid>.json`).
 
 - GhosttyBar polls every 0.7 seconds while Ghostty is the active app (to notice quickly that you looked at
-  a tab) and every 2 seconds otherwise. The AppleScript calls run on a background queue.
+  a tab) and every 2 seconds otherwise. The calls (Apple Events from Ghostty's AppleScript dictionary)
+  run on a background queue.
+- If more than one Ghostty app runs (e.g. after `open -n`), GhosttyBar lists the tabs of every instance:
+  each Apple Event goes to one Ghostty process by pid, because AppleScript's `tell application` reaches
+  only one of them.
 - It only polls while Ghostty is running, so it never launches Ghostty.
 - It makes no network connections. Everything stays on your Mac. External source commands are yours: they
   do whatever you configure, GhosttyBar only runs them and reads their output.

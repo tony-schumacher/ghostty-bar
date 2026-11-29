@@ -1,4 +1,4 @@
-// Ghostty access: tab list via AppleScript (in-process NSAppleScript), title parsing, focus.
+// Ghostty access: tab list via Apple Events addressed to each Ghostty process by pid, title parsing, focus.
 import AppKit
 
 let ghosttyBundleID = "com.mitchellh.ghostty"
@@ -26,25 +26,27 @@ struct Tab: Equatable {
     /// Claude Code session in it (subagents, workflows; see Agents.swift). Not part of the unread logic.
     var pid: Int32? = nil
     var agents: AgentActivity? = nil
+    /// Ghostty tabs only: pid of the Ghostty instance that owns the tab (several can run, e.g. after
+    /// `open -n`); focus and close go to that instance.
+    var appPID: pid_t? = nil
 
     var isExternal: Bool { source != nil }
 
     func with(selected: Bool, inFrontWindow: Bool) -> Tab {
         Tab(windowID: windowID, id: id, index: index, selected: selected, inFrontWindow: inFrontWindow,
             title: title, state: state, bell: bell, directory: directory, source: source, url: url, since: since,
-            pid: pid, agents: agents)
+            pid: pid, agents: agents, appPID: appPID)
     }
 }
 
-/// Where tabs come from: the real Ghostty (AppleScript) or the `--demo` fixtures.
+/// Where tabs come from: the real Ghostty (Apple Events) or the `--demo` fixtures.
 @MainActor
 protocol TabSource: AnyObject {
-    /// The terminal is running (never query it otherwise: AppleScript would launch it).
+    /// The terminal is running (never query it otherwise: an Apple Event could launch it).
     var isRunning: Bool { get }
     /// The terminal is the frontmost app (its visible tab can count as "looked at").
     var isFrontmost: Bool { get }
-    /// Running instances of the terminal app. AppleScript reaches only one of them, so with more than
-    /// one (e.g. after `open -n`) the tabs of the others are missing from the list.
+    /// Running instances of the terminal app (more than one e.g. after `open -n`). Every instance is read.
     var instanceCount: Int { get }
     /// Tab list, delivered on main. [] when not running, nil on an error (caller keeps its state).
     func fetchTabs(_ done: @escaping @MainActor @Sendable ([Tab]?) -> Void)
@@ -54,74 +56,6 @@ protocol TabSource: AnyObject {
     /// runs in it. `done` runs on main afterwards.
     func close(_ tab: Tab, done: @escaping @MainActor @Sendable () -> Void)
 }
-
-private let fieldSep = "\u{1f}"
-private let rowSep = "\u{1e}"
-
-/// Bulk property reads per window (one Apple Event per property instead of ~7 per tab).
-/// Falls back to a per-tab directory read when the bulk read doesn't line up. Hard 3 s timeout.
-/// Windows are taken as one snapshot of id references and each is read in its own `try`: a window that
-/// closes mid-read is skipped instead of failing the whole list ("Can't get item 3 of every window").
-private let listScript = """
-with timeout of 3 seconds
-    tell application id "\(ghosttyBundleID)"
-        set out to ""
-        set fs to (ASCII character 31)
-        set rs to (ASCII character 30)
-        set frontId to ""
-        try
-            set frontId to id of front window
-        end try
-        repeat with w in (get every window)
-          try
-            set wid to id of w
-            set tids to id of tabs of w
-            set tidx to index of tabs of w
-            set tsel to selected of tabs of w
-            set tnames to name of tabs of w
-            set n to count of tids
-            set dirs to {}
-            try
-                set dirs to working directory of focused terminal of tabs of w
-            end try
-            if (count of dirs) is not n then
-                set dirs to {}
-                repeat with t in tabs of w
-                    set d to ""
-                    try
-                        set d to working directory of focused terminal of t
-                    end try
-                    set end of dirs to d
-                end repeat
-            end if
-            set pids to {}
-            try
-                set pids to pid of focused terminal of tabs of w
-            end try
-            if (count of pids) is not n then
-                set pids to {}
-                repeat with t in tabs of w
-                    set p to 0
-                    try
-                        set p to pid of focused terminal of t
-                    end try
-                    set end of pids to p
-                end repeat
-            end if
-            set isFront to (wid is frontId)
-            repeat with i from 1 to n
-                set d to item i of dirs
-                if d is missing value then set d to ""
-                set p to item i of pids
-                if p is missing value then set p to 0
-                set out to out & wid & fs & (item i of tids) & fs & (item i of tidx) & fs & (item i of tsel) & fs & (item i of tnames) & fs & d & fs & isFront & fs & p & rs
-            end repeat
-          end try
-        end repeat
-        return out
-    end tell
-end timeout
-"""
 
 private let busyGlyphs: Set<Unicode.Scalar> = ["◐", "◑", "◒", "◓"]
 private let idleGlyphs: Set<Unicode.Scalar> = ["✳", "✻", "✽", "✶", "✢"]
@@ -155,24 +89,6 @@ func shortDir(_ path: String) -> String {
     return path
 }
 
-private func asQuoted(_ s: String) -> String {
-    s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-}
-
-func parseTabs(_ out: String) -> [Tab] {
-    var tabs: [Tab] = []
-    for row in out.components(separatedBy: rowSep) where !row.isEmpty {
-        let f = row.components(separatedBy: fieldSep)
-        guard f.count == 8 else { continue }
-        let (title, state, bell) = parseTitle(f[4])
-        let pid = Int32(f[7]).flatMap { $0 > 0 ? $0 : nil }
-        tabs.append(Tab(windowID: f[0], id: f[1], index: Int(f[2]) ?? 0,
-                        selected: f[3] == "true", inFrontWindow: f[6] == "true",
-                        title: title, state: state, bell: bell, directory: shortDir(f[5]), pid: pid))
-    }
-    return tabs
-}
-
 /// Fills in `agents` from the pids (file reads, call off the main thread). A tab whose title carries no
 /// Claude Code glyph (renamed tab) takes busy/idle from its session file; a title glyph always wins.
 func attachAgents(_ tabs: [Tab], reader: AgentReader) -> [Tab] {
@@ -184,29 +100,93 @@ func attachAgents(_ tabs: [Tab], reader: AgentReader) -> [Tab] {
         if state == .plain, let busy = i.busy { state = busy ? .busy : .idle }
         var out = Tab(windowID: t.windowID, id: t.id, index: t.index, selected: t.selected,
                       inFrontWindow: t.inFrontWindow, title: t.title, state: state, bell: t.bell,
-                      directory: t.directory, pid: t.pid)
+                      directory: t.directory, pid: t.pid, appPID: t.appPID)
         out.agents = i.activity
         return out
     }
 }
 
 /// One synchronous tab read for `--dump-agents` (before the app runs; blocks the caller).
-/// nil when Ghostty is not running or the script failed (the error goes to stderr).
+/// nil when Ghostty is not running or no instance answered (the error goes to stderr).
 func fetchTabsOnce() -> [Tab]? {
-    guard NSWorkspace.shared.runningApplications.contains(where: { $0.bundleIdentifier == ghosttyBundleID }) else {
-        return nil
-    }
-    var error: NSDictionary?
-    let result = NSAppleScript(source: listScript)?.executeAndReturnError(&error)
-    if let error { log("AppleScript error: \(error)"); return nil }
-    return parseTabs(result?.stringValue ?? "")
+    let pids = ghosttyPIDs()
+    guard !pids.isEmpty else { return nil }
+    return readAllTabs(pids: pids, activePID: activeGhosttyPID(pids, lastActive: nil), logError: { log($0) })
 }
 
-/// The real Ghostty. The main thread never blocks on it: all AppleScript runs in `ScriptRunner`.
+/// Running Ghostty processes, oldest first (the long-lived main instance leads the list).
+func ghosttyPIDs() -> [pid_t] {
+    NSWorkspace.shared.runningApplications
+        .filter { $0.bundleIdentifier == ghosttyBundleID && !$0.isTerminated }
+        .sorted { ($0.launchDate ?? .distantPast) < ($1.launchDate ?? .distantPast) }
+        .map(\.processIdentifier)
+}
+
+/// The instance whose front window holds "the tab you are in": the frontmost Ghostty, else the one
+/// that was frontmost last, else the oldest.
+func activeGhosttyPID(_ pids: [pid_t], lastActive: pid_t?) -> pid_t? {
+    if let f = NSWorkspace.shared.frontmostApplication, f.bundleIdentifier == ghosttyBundleID,
+       pids.contains(f.processIdentifier) { return f.processIdentifier }
+    if let lastActive, pids.contains(lastActive) { return lastActive }
+    return pids.first
+}
+
+/// Tabs of every instance. An instance that fails (quit mid-read, no permission) is skipped; nil only
+/// when every instance failed.
+func readAllTabs(pids: [pid_t], activePID: pid_t?, logError: (String) -> Void) -> [Tab]? {
+    var tabs: [Tab] = []
+    var anyOK = false
+    for pid in pids {
+        do {
+            tabs += try readTabs(pid: pid, active: pid == activePID)
+            anyOK = true
+        } catch {
+            logError("Ghostty pid \(pid): \(error)")
+        }
+    }
+    return anyOK ? tabs : nil
+}
+
+/// Bulk property reads per window (one Apple Event per property instead of ~7 per tab). Windows are
+/// read from one snapshot of window ids, each in its own `do`: a window that closes mid-read is skipped.
+private func readTabs(pid: pid_t, active: Bool) throws -> [Tab] {
+    let ae = GhosttyEvents(pid: pid)
+    let frontID = active ? ((try? ae.get(.prop("ID  ", of: .prop("GFWn", of: .app))))?.stringValue ?? "") : ""
+    let windowIDs = try ae.get(.prop("ID  ", of: .every("Gwnd", of: .app))).strings
+    var tabs: [Tab] = []
+    for wid in windowIDs {
+        let tabsOf = AESpec.every("Gtab", of: .window(wid))
+        let term = AESpec.prop("GTfT", of: tabsOf)
+        do {
+            let ids = try ae.get(.prop("ID  ", of: tabsOf)).strings
+            let idx = try ae.get(.prop("pidx", of: tabsOf)).ints
+            let sel = try ae.get(.prop("GTsl", of: tabsOf)).bools
+            let names = try ae.get(.prop("pnam", of: tabsOf)).strings
+            let n = ids.count
+            guard idx.count == n, sel.count == n, names.count == n else { continue }
+            var dirs = (try? ae.get(.prop("Gwdr", of: term)).strings) ?? []
+            if dirs.count != n { dirs = Array(repeating: "", count: n) }
+            var pids = (try? ae.get(.prop("Gpid", of: term)).ints) ?? []
+            if pids.count != n { pids = Array(repeating: 0, count: n) }
+            for i in 0..<n {
+                let (title, state, bell) = parseTitle(names[i])
+                tabs.append(Tab(windowID: wid, id: ids[i], index: Int(idx[i]), selected: sel[i],
+                                inFrontWindow: wid == frontID, title: title, state: state, bell: bell,
+                                directory: shortDir(dirs[i]), pid: pids[i] > 0 ? pids[i] : nil, appPID: pid))
+            }
+        } catch {
+            continue
+        }
+    }
+    return tabs
+}
+
+/// The real Ghostty. The main thread never blocks on it: all Apple Events go out from `EventRunner`.
 @MainActor
 final class GhosttyClient: TabSource {
-    private let runner = ScriptRunner()
+    private let runner = EventRunner()
     private var inFlight = false
+    private var lastActive: pid_t?
 
     var isRunning: Bool {
         NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == ghosttyBundleID }
@@ -220,46 +200,41 @@ final class GhosttyClient: TabSource {
         NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == ghosttyBundleID }.count
     }
 
-    /// Skips when the previous fetch is still running (no stacking). nil e.g. when a tab closed
-    /// mid-query or Automation permission is missing (-1743).
+    /// Skips when the previous fetch is still running (no stacking). nil e.g. when Automation
+    /// permission is missing (-1743) for every instance.
     func fetchTabs(_ done: @escaping @MainActor @Sendable ([Tab]?) -> Void) {
-        guard isRunning else { done([]); return }
+        let pids = ghosttyPIDs()
+        guard !pids.isEmpty else { done([]); return }
         guard !inFlight else { return }
         inFlight = true
-        runner.list { [weak self] tabs in
+        let active = activeGhosttyPID(pids, lastActive: lastActive)
+        lastActive = active
+        runner.list(pids: pids, activePID: active) { [weak self] tabs in
             self?.inFlight = false
             done(tabs)
         }
     }
 
     func focus(_ tab: Tab, minimizeOthers: Bool) {
-        let pid = minimizeOthers
-            ? NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == ghosttyBundleID }?.processIdentifier
-            : nil
-        runner.run("""
-        with timeout of 3 seconds
-            tell application id "\(ghosttyBundleID)"
-                set w to window id "\(asQuoted(tab.windowID))"
-                activate window w
-                select tab (first tab of w whose id is "\(asQuoted(tab.id))")
-                activate
-            end tell
-        end timeout
-        """) {
-            if let pid { minimizeOtherWindows(pid: pid) }
+        guard let pid = tab.appPID ?? ghosttyPIDs().first else { return }
+        lastActive = pid
+        let (wid, tid) = (tab.windowID, tab.id)
+        runner.run {
+            let ae = GhosttyEvents(pid: pid)
+            ae.command("GhstAcWn", .window(wid))
+            ae.command("GhstSlTb", .tab(tid, inWindow: wid))
+            ae.command("miscactv", nil)  // AppleScript's `activate`
+            if minimizeOthers { minimizeOtherWindows(pid: pid) }
         }
     }
 }
 
 extension GhosttyClient {
     func close(_ tab: Tab, done: @escaping @MainActor @Sendable () -> Void) {
-        runner.run("""
-        with timeout of 3 seconds
-            tell application id "\(ghosttyBundleID)"
-                close tab (first tab of window id "\(asQuoted(tab.windowID))" whose id is "\(asQuoted(tab.id))")
-            end tell
-        end timeout
-        """) {
+        guard let pid = tab.appPID ?? ghosttyPIDs().first else { done(); return }
+        let (wid, tid) = (tab.windowID, tab.id)
+        runner.run {
+            GhosttyEvents(pid: pid).command("GhstClTb", .tab(tid, inWindow: wid))
             DispatchQueue.main.async { MainActor.assumeIsolated { done() } }
         }
     }
@@ -292,58 +267,31 @@ private func minimizeOtherWindows(pid: pid_t) {
     }
 }
 
-/// NSAppleScript is not thread-safe, so it is confined to one serial background queue.
-/// The list script is compiled once.
-private final class ScriptRunner: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "GhosttyBar.applescript", qos: .utility)
+/// All Apple Events go out from one serial background queue (one poll at a time, focus/close in order).
+private final class EventRunner: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "GhosttyBar.appleevents", qos: .utility)
     // queue-confined state
-    private var compiledList: NSAppleScript?
     private var lastErrorLogged: String?
     private let agents = AgentReader()
 
-    /// Tab list with agent activity, both read here on the background queue.
-    func list(_ done: @escaping @MainActor @Sendable ([Tab]?) -> Void) {
+    /// Tab list of every instance with agent activity, both read here on the background queue.
+    func list(pids: [pid_t], activePID: pid_t?, _ done: @escaping @MainActor @Sendable ([Tab]?) -> Void) {
         queue.async { [self] in
-            let tabs = runList().map { attachAgents(parseTabs($0), reader: agents) }
+            var errors: [String] = []
+            let tabs = readAllTabs(pids: pids, activePID: activePID, logError: { errors.append($0) })
+                .map { attachAgents($0, reader: agents) }
+            logOnce(errors.joined(separator: "; "))
             DispatchQueue.main.async { MainActor.assumeIsolated { done(tabs) } }
         }
     }
 
-
-    /// `then` runs on the same queue right after the script.
-    func run(_ source: String, then: (@Sendable () -> Void)? = nil) {
-        queue.async { [self] in
-            if let script = NSAppleScript(source: source) { _ = execute(script) }
-            then?()
-        }
+    func run(_ work: @escaping @Sendable () -> Void) {
+        queue.async(execute: work)
     }
 
-    // MARK: queue-only
-
-    private func runList() -> String? {
-        if compiledList == nil {
-            let s = NSAppleScript(source: listScript)
-            var err: NSDictionary?
-            if s?.compileAndReturnError(&err) == true { compiledList = s } else {
-                logOnce("AppleScript compile error: \(err ?? [:])")
-                return nil
-            }
-        }
-        return execute(compiledList!)
-    }
-
-    private func execute(_ script: NSAppleScript) -> String? {
-        var error: NSDictionary?
-        let result = script.executeAndReturnError(&error)
-        if let error {
-            logOnce("AppleScript error: \(error)")
-            return nil
-        }
-        lastErrorLogged = nil
-        return result.stringValue ?? ""
-    }
-
+    /// Logs an error once until it changes; "" (no error) resets.
     private func logOnce(_ msg: String) {
+        if msg.isEmpty { lastErrorLogged = nil; return }
         if msg != lastErrorLogged {
             log(msg)
             lastErrorLogged = msg

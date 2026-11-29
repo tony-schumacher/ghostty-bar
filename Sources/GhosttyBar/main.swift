@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var window: TabWindowController!
     var timer: Timer?
     var lastPoll = Date.distantPast
+    private var instances = 1
     var sigSource: DispatchSourceSignal?
     var quitSources: [DispatchSourceSignal] = []
     var menuOpen = false
@@ -157,18 +158,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Fetch runs off-main (GhosttyClient); the result is applied here on main.
     func poll() {
         // Ghostty must be frontmost both when the snapshot is requested and when it is applied, so a
-        // stale snapshot (AppleScript can take a moment) never counts as "looked at".
+        // stale snapshot (a read can take a moment) never counts as "looked at".
         lastPoll = Date()
         let frontBefore = source.isFrontmost
         source.fetchTabs { [weak self] fresh in
             guard let self else { return }
             let before = Set(self.model.unread.keys)
             let n = self.source.instanceCount
-            if n > 1, n != self.model.instances {
-                log("\(n) Ghostty instances running: AppleScript sees only one, tabs of the others are missing")
+            if n != self.instances {
+                if n > 1 { log("\(n) Ghostty instances running, reading all of them") }
+                self.instances = n
             }
             let r = self.model.apply(fresh, running: self.source.isRunning,
-                                     front: frontBefore && self.source.isFrontmost, instances: n)
+                                     front: frontBefore && self.source.isFrontmost)
             self.afterApply(r, unreadBefore: before)
         }
     }

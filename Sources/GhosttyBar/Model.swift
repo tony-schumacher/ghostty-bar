@@ -38,8 +38,6 @@ final class TabModel: ObservableObject {
     @Published private(set) var unread: [String: UnreadMark] = [:]
     @Published private(set) var busySince: [String: Date] = [:]
     @Published private(set) var running = false
-    /// Running Ghostty instances; > 1 means tabs of the other instances are missing (AppleScript sees one).
-    @Published private(set) var instances = 1
     @Published private(set) var external: [ExternalGroup] = []
     @Published var opacity: Double = 1.0
     @Published private(set) var mode: ViewMode = .all
@@ -79,7 +77,7 @@ final class TabModel: ObservableObject {
         }
     }
 
-    /// Applies one Ghostty poll result. `fresh == nil` = AppleScript error (keep tabs and marks, but still
+    /// Applies one Ghostty poll result. `fresh == nil` = read error (keep tabs and marks, but still
     /// track whether Ghostty runs, so a denied/pending permission shows "No tabs", not "Ghostty not running").
     /// `running` = Ghostty is running. `front` = Ghostty was frontmost for the whole fetch (caller ANDs
     /// before and after the snapshot).
@@ -94,27 +92,25 @@ final class TabModel: ObservableObject {
     /// once (explicit intent) and suppresses new marks for that tab briefly (the in-flight snapshot may
     /// predate the jump).
     @discardableResult
-    func apply(_ fresh: [Tab]?, running isRunning: Bool, front: Bool, instances n: Int = 1,
+    func apply(_ fresh: [Tab]?, running isRunning: Bool, front: Bool,
                now: Date = Date()) -> (changed: Bool, newlyUnread: [Tab]) {
-        let instancesChanged = n != instances
-        instances = n
         guard let fresh else {
             visibleTab = nil  // gap in observation: dwell must be re-established
             if isRunning != running { running = isRunning; return (true, []) }
-            return (instancesChanged, [])
+            return (false, [])
         }
         let visibleId = front ? fresh.first(where: { $0.inFrontWindow && $0.selected })?.id : nil
         if visibleId != visibleTab { visibleTab = visibleId; visibleSince = now }
         let r = ingest(fresh, owns: { !isExternalID($0) }, front: front, now: now)
         var focusChanged = false
-        if isRunning && n <= 1 {
+        if isRunning {
             // Ghostty tab ids live as long as the tab: drop pins of closed tabs (external pins stay,
             // a source can be offline or a topic idle for a while).
             let ids = Set(fresh.map(\.id))
             let stale = focusIDs.filter { !isExternalID($0) && !ids.contains($0) }
             if !stale.isEmpty { focusIDs.subtract(stale); settings.focus = Array(focusIDs); focusChanged = true }
         }
-        let changed = fresh != ghosttyTabs || r.marksChanged || isRunning != running || instancesChanged || focusChanged
+        let changed = fresh != ghosttyTabs || r.marksChanged || isRunning != running || focusChanged
         ghosttyTabs = fresh
         running = isRunning
         if changed { publishTabs() }
@@ -400,7 +396,7 @@ final class TabModel: ObservableObject {
         let remote = tabs.filter(\.isExternal).count
         let local = tabs.count - remote
         let base = remote > 0 ? "\(local) tabs · \(remote) remote" : "\(local) tabs"
-        return instances > 1 ? "\(base) · ⚠ \(instances) Ghostty apps" : base
+        return base
     }
 
     /// "Focus 3 of 14" while the Focus view is on.
