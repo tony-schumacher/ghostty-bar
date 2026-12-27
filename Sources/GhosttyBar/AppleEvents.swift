@@ -3,7 +3,7 @@
 // Codes come from Ghostty.app/Contents/Resources/Ghostty.sdef.
 import AppKit
 
-private func fourCC(_ s: String) -> FourCharCode {
+func fourCC(_ s: String) -> FourCharCode {
     s.utf8.reduce(0) { ($0 << 8) | FourCharCode($1) }
 }
 
@@ -63,12 +63,19 @@ struct GhosttyEvents {
         _ = try? send(code, spec)
     }
 
-    private func send(_ code: String, _ spec: AESpec?) throws -> NSAppleEventDescriptor {
+    /// A command with named parameters (keyword → value). Throws on a send failure or an error reply.
+    func call(_ code: String, params: [String: NSAppleEventDescriptor] = [:]) throws -> NSAppleEventDescriptor {
+        try send(code, nil, params: params)
+    }
+
+    private func send(_ code: String, _ spec: AESpec?,
+                      params: [String: NSAppleEventDescriptor] = [:]) throws -> NSAppleEventDescriptor {
         let event = NSAppleEventDescriptor.appleEvent(
             withEventClass: fourCC(String(code.prefix(4))), eventID: fourCC(String(code.suffix(4))),
             targetDescriptor: NSAppleEventDescriptor(processIdentifier: pid),
             returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
         if let spec { event.setParam(spec.descriptor, forKeyword: keyDirectObject) }
+        for (k, v) in params { event.setParam(v, forKeyword: fourCC(k)) }
         let reply = try event.sendEvent(options: [.waitForReply], timeout: 3)
         if let errn = reply.paramDescriptor(forKeyword: keyErrorNumber), errn.int32Value != 0 {
             throw AEError(code: Int(errn.int32Value))

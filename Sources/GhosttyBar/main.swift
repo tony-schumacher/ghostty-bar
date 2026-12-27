@@ -242,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 for t in g.tabs {
                     let item = ClosureItem(t.title) { [weak self] in self?.focus(t) }
                     item.attributedTitle = rowTitle(t, now: now, dim: g.dim)
-                    let tip = t.isExternal ? (t.url ?? t.directory) : t.directory
+                    let tip = t.hint
                     if !tip.isEmpty { item.toolTip = tip }
                     menu.addItem(item)
                 }
@@ -462,10 +462,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: actions
 
-    /// Click, hotkey or banner. Ghostty tab: bring it to the front. External item: open its url, if any.
+    /// Click, hotkey or banner. Ghostty tab: bring it to the front. External item: run its command in a new
+    /// Ghostty tab, else open its url, if any.
     func focus(_ t: Tab) {
         if t.isExternal {
-            if let u = t.url, let url = URL(string: u) { NSWorkspace.shared.open(url) }
+            if let c = t.command {
+                log("open command (\(t.title)) in a new tab")
+                source.openCommand(c)
+            } else if let u = t.url, let url = URL(string: u) { NSWorkspace.shared.open(url) }
         } else {
             source.focus(t, minimizeOthers: settings.minimizeOthers && !isDemo)
         }
@@ -561,6 +565,15 @@ nonisolated func onSignalEvenInMenu(_ sig: Int32, _ action: @escaping @MainActor
 }
 
 if CommandLine.arguments.contains("--dump-agents") { exit(dumpAgents()) }
+// `--open-command <cmd>`: run <cmd> in a new Ghostty tab, like a click on an external item with a `command`.
+if let i = CommandLine.arguments.firstIndex(of: "--open-command") {
+    guard i + 1 < CommandLine.arguments.count, let pid = ghosttyPIDs().first else {
+        FileHandle.standardError.write(Data("--open-command: needs a command and a running Ghostty\n".utf8))
+        exit(2)
+    }
+    openCommandTab(pid: pid, command: CommandLine.arguments[i + 1])
+    exit(0)
+}
 setUpLogging()
 let app = NSApplication.shared
 let delegate = MainActor.assumeIsolated { AppDelegate() }

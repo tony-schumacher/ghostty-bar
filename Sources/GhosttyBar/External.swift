@@ -6,7 +6,7 @@
 //
 // The command prints one JSON object:
 //   {"items": [{"id": "a", "title": "...", "state": "busy|idle|waiting|plain",
-//               "since": 1794200000, "subtitle": "...", "url": "..."}], "error": null}
+//               "since": 1794200000, "subtitle": "...", "url": "...", "command": "..."}], "error": null}
 import AppKit
 
 struct SourceConfig: Equatable, Sendable {
@@ -23,6 +23,7 @@ struct ExternalItem: Equatable, Sendable {
     let since: Double?
     let subtitle: String?
     let url: String?
+    var command: String? = nil   // run in a new Ghostty tab on click (wins over url)
 }
 
 /// One run of a source command. `items == nil`: the source is offline (`error` says why, short).
@@ -60,7 +61,7 @@ extension ExternalItem {
         let date = since.map { min(Date(timeIntervalSince1970: $0), now) }
         return Tab(windowID: externalGroupID(source), id: externalID(source, id), index: index,
                    selected: false, inFrontWindow: false, title: title, state: state, bell: bell,
-                   directory: subtitle ?? "", source: source, url: url, since: date)
+                   directory: subtitle ?? "", source: source, url: url, command: command, since: date)
     }
 }
 
@@ -296,9 +297,12 @@ final class ExternalSources {
             seen.insert(id)
             let subtitle = (o["subtitle"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let url = (o["url"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let command = (o["command"] as? String).flatMap {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+            }
             items.append(ExternalItem(id: id, title: title, state: state,
                                       since: (o["since"] as? NSNumber)?.doubleValue,
-                                      subtitle: subtitle, url: url))
+                                      subtitle: subtitle, url: url, command: command))
         }
         return SourceResult(items: items, error: nil)
     }

@@ -67,6 +67,10 @@ final class DemoSource: TabSource {
         done()
     }
 
+    func openCommand(_ command: String) {
+        log("demo: would run in a new tab: \(command)")
+    }
+
     /// Selects the tab in its window and brings that window to the front.
     func focus(_ tab: Tab, minimizeOthers: Bool) {
         tabs = tabs.map { t in

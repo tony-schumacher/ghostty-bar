@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- External sources: an item can carry a `command`. A click (or ⌃⌥J) runs it in a new tab of the front Ghostty
+  window (a new window when there is none; Ghostty is started if needed), and the tab stays open after the
+  command exits. Handy for read-only views of remote sessions, e.g. `ssh -t host tmux attach -r -t name`.
+  `command` wins over `url`; the row's tooltip shows what a click runs. `GhosttyBar --open-command <cmd>` does
+  the same from a script.
+- `examples/tmux-source.sh`: items carry a read-only `tmux attach -r` command (over ssh for a remote host,
+  with `TERM=xterm-256color` for hosts without Ghostty's terminfo).
+
 - Right-click a row: Close Tab, Add to / Remove from Focus, Go to Tab, Mark as Read (settings move into a
   submenu there). The row is found from the click position, not from hover state.
 - **Focus**: pin sessions with ☆ on a row (or the Focus sessions menu). The window filter is now

@@ -9,6 +9,7 @@
 # Prints GhosttyBar's source JSON on stdout and always exits 0 with valid JSON; problems go into "error".
 # State comes from the pane title, which Claude Code sets: ◐ ◑ ◒ ◓ or a braille spinner = busy,
 # ✳ ✻ ✽ ✶ ✢ = idle. A window whose bell flag is set (tmux: monitor-bell) counts as "waiting".
+# A click on an item opens a read-only view of its tmux session in a new Ghostty tab (`tmux attach -r`).
 #
 # Remote: needs key-based ssh login (BatchMode, no password prompts). The first run opens a shared
 # ssh connection (ControlMaster) that stays up for 10 minutes, so polling every few seconds reuses it
@@ -23,7 +24,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --all) all=1 ;;
         -L) shift; socket="$1" ;;
-        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
         *) host="$1" ;;
     esac
     shift
@@ -66,7 +67,12 @@ if [ "$status" -ne 0 ]; then
 fi
 
 # Byte-wise in the C locale, so the glyph checks don't depend on the user's locale.
-printf '%s\n' "$out" | LC_ALL=C awk -v FS="$SEP" -v all="$all" '
+# Click command: read-only attach (over ssh for a remote host). Host and socket were validated/used above.
+# The target is quoted: zsh would expand a bare `=name` as a command path.
+attach="tmux ${socket:+-L $socket }attach -r -t \"="; post='"'
+# TERM: the remote side often has no terminfo entry for xterm-ghostty ("missing or unsuitable terminal").
+if [ -n "$host" ]; then attach="env TERM=xterm-256color ssh -t $host 'PATH=\$PATH:/opt/homebrew/bin:/usr/local/bin $attach"; post="\"'"; fi
+printf '%s\n' "$out" | LC_ALL=C awk -v FS="$SEP" -v all="$all" -v attach="$attach" -v post="$post" '
 function esc(s,    r) {
     gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/[\001-\037]/, "", s)
     return s
@@ -96,8 +102,10 @@ NF >= 7 {
     } else next
     sub(/[ \t]+$/, "", title)
     subt = sess ":" win "." pane " · " base(path)
-    printf "%s{\"id\": \"%s\", \"title\": \"%s\", \"state\": \"%s\", \"subtitle\": \"%s\"}",
-        (n++ ? ", " : ""), esc(id), esc(title), state, esc(subt)
+    cmd = ""
+    if (sess ~ /^[A-Za-z0-9_.:-]+$/) cmd = sprintf(", \"command\": \"%s\"", esc(attach sess post))
+    printf "%s{\"id\": \"%s\", \"title\": \"%s\", \"state\": \"%s\", \"subtitle\": \"%s\"%s}",
+        (n++ ? ", " : ""), esc(id), esc(title), state, esc(subt), cmd
 }
 END { printf "], \"error\": null}\n" }
 '

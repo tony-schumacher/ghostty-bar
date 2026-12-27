@@ -71,7 +71,7 @@ struct TabRow: View {
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onTapGesture(perform: onClick)
-        .help(tab.isExternal ? (tab.url ?? tab.directory) : tab.directory)
+        .help(tab.hint)
     }
 
     private var titleLine: some View {

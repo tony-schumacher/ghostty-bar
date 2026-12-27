@@ -269,15 +269,16 @@ The command prints one JSON object on stdout and exits 0:
 | `since` | no | Unix seconds. For `busy` when it started (shows `for 4 min`), for `idle` / `waiting` when it finished. |
 | `subtitle` | no | Dim text after the title, e.g. the machine or channel. |
 | `url` | no | Opened when you click the item (any URL macOS can open: `https:`, `ssh:`, an app's own scheme). |
+| `command` | no | Shell command run in a new Ghostty tab when you click the item, e.g. `ssh -t me@build-server tmux attach -r -t ci` for a read-only view of a remote tmux session. Wins over `url`. Ghostty runs it as `exec -l <command>` in your shell, so it must start with a program: write `env TERM=xterm-256color ssh …`, not `TERM=… ssh …`. |
 | `error` | no | A non-empty string marks the source offline and shows the message in the group header. |
 
 How items become unread:
 
 - `busy` → `idle` or `waiting`: finished, unread (like a Ghostty tab).
 - `waiting` on first sight, or after any other state: unread right away (like the bell).
-- An item becomes read when you click it (then its `url` opens), when it turns `busy` again, or with
+- An item becomes read when you click it (then its `command` runs or its `url` opens), when it turns `busy` again, or with
   **Mark all as read**. GhosttyBar can't see you looking at another machine, so there is no "looked at"
-  rule for external items. **Next unread tab** (⌃⌥J) marks the item read and opens its `url`, if it has one.
+  rule for external items. **Next unread tab** (⌃⌥J) marks the item read and runs its `command` or opens its `url`, if it has one.
 - The last state of every item is kept across restarts of GhosttyBar, so a session that finished while
   GhosttyBar was not running still shows up as unread.
 

@@ -17,10 +17,12 @@ struct Tab: Equatable {
     let state: TabState
     let bell: Bool         // title carried Ghostty's 🔔 (bell rang, e.g. Claude asks for permission/input)
     let directory: String  // ~-shortened; for external items the subtitle
-    /// External items only (see External.swift): source name, link opened on click, and the source's own
-    /// timestamp (busy: start, idle/waiting: when it finished). nil for Ghostty tabs.
+    /// External items only (see External.swift): source name, link opened on click, shell command run in a
+    /// new Ghostty tab on click (wins over the link), and the source's own timestamp (busy: start,
+    /// idle/waiting: when it finished). nil for Ghostty tabs.
     var source: String? = nil
     var url: String? = nil
+    var command: String? = nil
     var since: Date? = nil
     /// Ghostty tabs only: pid of the tab's foreground process, and what runs in the background of the
     /// Claude Code session in it (subagents, workflows; see Agents.swift). Not part of the unread logic.
@@ -31,10 +33,13 @@ struct Tab: Equatable {
     var appPID: pid_t? = nil
 
     var isExternal: Bool { source != nil }
+    /// Tooltip: what a click does (external) or the working directory.
+    var hint: String { isExternal ? (command ?? url ?? directory) : directory }
 
     func with(selected: Bool, inFrontWindow: Bool) -> Tab {
         Tab(windowID: windowID, id: id, index: index, selected: selected, inFrontWindow: inFrontWindow,
-            title: title, state: state, bell: bell, directory: directory, source: source, url: url, since: since,
+            title: title, state: state, bell: bell, directory: directory, source: source, url: url, command: command,
+            since: since,
             pid: pid, agents: agents, appPID: appPID)
     }
 }
@@ -55,6 +60,9 @@ protocol TabSource: AnyObject {
     /// Close the tab (right-click → Close Tab). Ghostty closes it without asking, even while a process
     /// runs in it. `done` runs on main afterwards.
     func close(_ tab: Tab, done: @escaping @MainActor @Sendable () -> Void)
+    /// Run a shell command in a new tab of the front terminal window (a new window when there is none),
+    /// launching the terminal first when it is not running. For external items with a `command`.
+    func openCommand(_ command: String)
 }
 
 private let busyGlyphs: Set<Unicode.Scalar> = ["◐", "◑", "◒", "◓"]
@@ -237,6 +245,46 @@ extension GhosttyClient {
             GhosttyEvents(pid: pid).command("GhstClTb", .tab(tid, inWindow: wid))
             DispatchQueue.main.async { MainActor.assumeIsolated { done() } }
         }
+    }
+
+    func openCommand(_ command: String) {
+        let running = ghosttyPIDs()
+        if running.isEmpty, let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: ghosttyBundleID) {
+            NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
+        }
+        let preferred = activeGhosttyPID(running, lastActive: lastActive)
+        runner.run {
+            // Freshly launched: wait (up to ~5 s) for the process and its first window.
+            var pid = preferred
+            for _ in 0..<50 where pid == nil {
+                usleep(100_000)
+                pid = ghosttyPIDs().first
+            }
+            guard let pid else { log("open command: Ghostty did not start"); return }
+            if preferred == nil { usleep(700_000) }
+            openCommandTab(pid: pid, command: command)
+        }
+    }
+}
+
+/// `new tab in front window with configuration {command: …, wait after command: true}`, or `new window`
+/// when Ghostty has no window. Ghostty runs the command through the user's shell; the tab stays open after
+/// the command exits, so its last output (or error) stays readable.
+func openCommandTab(pid: pid_t, command: String) {
+    let ae = GhosttyEvents(pid: pid)
+    do {
+        let cfg = try ae.call("GhstNSCf")
+        cfg.setDescriptor(NSAppleEventDescriptor(string: command), forKeyword: fourCC("GScC"))
+        cfg.setDescriptor(NSAppleEventDescriptor(boolean: true), forKeyword: fourCC("GScW"))
+        let hasWindow = ((try? ae.get(.prop("ID  ", of: .every("Gwnd", of: .app))))?.strings ?? []).isEmpty == false
+        if hasWindow {
+            _ = try ae.call("GhstNTab", params: ["GNtW": AESpec.prop("GFWn", of: .app).descriptor, "GNtS": cfg])
+        } else {
+            _ = try ae.call("GhstNWin", params: ["GNwS": cfg])
+        }
+        ae.command("miscactv", nil)
+    } catch {
+        log("open command in Ghostty pid \(pid): \(error)")
     }
 }
 
