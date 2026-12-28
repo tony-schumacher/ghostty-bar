@@ -82,6 +82,8 @@ final class ExternalSources {
     var onResult: ((String, SourceResult) -> Void)?
 
     private(set) var configs: [SourceConfig] = []
+    /// Sources switched off in the settings: their command does not run.
+    var hidden: Set<String> = []
     private let demo: Bool
     private var configStamp: String?          // mtime + size of the config file, nil = absent
     private var checkedOnce = false
@@ -103,10 +105,17 @@ final class ExternalSources {
             lastConfigCheck = now
             checkConfig()
         }
-        for c in configs where !inFlight.contains(c.name) {
+        for c in configs where !inFlight.contains(c.name) && !hidden.contains(c.name) {
             if let last = lastRun[c.name], now.timeIntervalSince(last) < c.interval { continue }
             start(c, now: now)
         }
+    }
+
+    /// Shows or hides a source. Shown again, it runs on the next tick.
+    func setHidden(_ name: String, _ hide: Bool) {
+        if hide { hidden.insert(name) } else { hidden.remove(name) }
+        lastRun[name] = nil
+        onConfig?(configs.map(\.name))
     }
 
     // MARK: config

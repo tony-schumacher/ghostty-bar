@@ -67,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         model = TabModel(settings: settings)
         externals = ExternalSources(demo: isDemo)
+        externals.hidden = Set(settings.hiddenSources)
         super.init()
     }
 
@@ -118,7 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         externals.onConfig = { [weak self] names in
             guard let self else { return }
             let before = Set(self.model.unread.keys)
-            self.model.setExternalSources(names)
+            self.model.setExternalSources(names.filter { !self.externals.hidden.contains($0) })
             self.afterApply((true, []), unreadBefore: before)
         }
         externals.onResult = { [weak self] name, result in
@@ -321,6 +322,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             self.window.setGroupByWindow(!self.model.groupByWindow)
         })
+        for name in externals.configs.map(\.name) {
+            let hidden = externals.hidden.contains(name)
+            menu.addItem(ClosureItem("Show \(name)", checked: !hidden) { [weak self] in
+                guard let self else { return }
+                self.externals.setHidden(name, !hidden)
+                self.settings.hiddenSources = Array(self.externals.hidden)
+                log("External source \(name): \(hidden ? "shown" : "hidden")")
+            })
+        }
         menu.addItem(ClosureItem("Minimize other windows on click", checked: settings.minimizeOthers) { [weak self] in
             guard let self else { return }
             self.settings.minimizeOthers.toggle()

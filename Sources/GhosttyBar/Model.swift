@@ -543,6 +543,11 @@ final class AppSettings {
         get { d.bool(forKey: "minimizeOthers") }
         set { d.set(newValue, forKey: "minimizeOthers") }
     }
+    /// External sources switched off in the settings, by name: not listed, not run, no unread marks.
+    var hiddenSources: [String] {
+        get { d.stringArray(forKey: "hiddenSources") ?? [] }
+        set { d.set(newValue.sorted(), forKey: "hiddenSources") }
+    }
     /// Default off: no unsolicited banners.
     var notify: Bool {
         get { d.bool(forKey: "notify") }
